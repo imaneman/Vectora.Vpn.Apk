@@ -1,0 +1,84 @@
+name: Build Vectora Mobile VPN Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate & Extract Vectora Android ZIP
+        id: locate
+        run: |
+          set -e
+          GRADLE_FILE=$(find . -maxdepth 4 -name "settings.gradle" | head -n 1 || true)
+          if [ -n "$GRADLE_FILE" ]; then
+            PROJ_DIR=$(dirname "$GRADLE_FILE")
+          else
+            ZIP_FILE=$(find . -maxdepth 3 -name "*Vectora*Android*.zip" | sort -V | tail -n 1 || true)
+            if [ -z "$ZIP_FILE" ]; then
+              ZIP_FILE=$(find . -maxdepth 3 -name "*.zip" | sort -V | tail -n 1 || true)
+            fi
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No Android project ZIP found!"
+              exit 1
+            fi
+            echo "Using ZIP: $ZIP_FILE"
+            rm -rf /tmp/vectora_android_src
+            mkdir -p /tmp/vectora_android_src
+            unzip -qo "$ZIP_FILE" -d /tmp/vectora_android_src
+            GRADLE_FILE=$(find /tmp/vectora_android_src -maxdepth 4 -name "settings.gradle" | head -n 1)
+            PROJ_DIR=$(dirname "$GRADLE_FILE")
+          fi
+          echo "proj_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download Official Xray Mobile Core (libv2ray.aar)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          PROJ_DIR="${{ steps.locate.outputs.proj_dir }}"
+          mkdir -p "$PROJ_DIR/app/libs"
+          API_URL="https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest"
+          DOWNLOAD_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API_URL" \
+            | python3 -c "import sys, json; r=json.load(sys.stdin); print(next(a['browser_download_url'] for a in r['assets'] if a['name'] == 'libv2ray.aar'))")
+          curl -fSL "$DOWNLOAD_URL" -o "$PROJ_DIR/app/libs/libv2ray.aar"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Compile & Sign Release APK
+        run: |
+          set -e
+          PROJ_DIR="${{ steps.locate.outputs.proj_dir }}"
+          cd "$PROJ_DIR"
+          gradle assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk /tmp/Vectora-VPN-Android-v1.1.0.apk
+
+      - name: Verify APK Signature
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose /tmp/Vectora-VPN-Android-v1.1.0.apk
+          fi
+
+      - name: Upload Signed Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vectora-VPN-Android-v1.1.0-APK
+          path: /tmp/Vectora-VPN-Android-v1.1.0.apk
+          retention-days: 90
